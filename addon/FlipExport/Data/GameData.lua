@@ -2,7 +2,7 @@
 local _, ns = ...
 local D = { items = {}, recipes = {}, skills = {}, vendorReagents = {}, gather = {} }
 ns.GameData = D
-D.build = "1.60.1.71037"
+D.build = "1.60.1.71091"
 local I, R = D.items, D.recipes
 D.skills[40] = "Poisons"
 D.skills[129] = "First Aid"
