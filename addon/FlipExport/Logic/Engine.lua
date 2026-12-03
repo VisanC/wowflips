@@ -109,6 +109,28 @@ function Engine:Explain(item, chosen)
 	return { buy = buy, craft = craft, pick = pick, reason = reason, saving = (other and other ~= INF) and (other - chosen.unit) or 0 }
 end
 
+--- The casts one craft of an Evaluate result takes: the recipe itself and every part this plan
+--- crafts (a part made in batches counts its share: 2 bars from a 2-bar smelt is 1 cast).
+--- spell -> casts. Gathering takes no casts.
+function Engine.Casts(e)
+	local casts = {}
+	local function walk(parts, mult)
+		for _, p in ipairs(parts or {}) do
+			local src = p.source
+			if src and src.kind == "craft" and src.recipe and not src.recipe.gather then
+				local n = p.count * mult / src.recipe.qty
+				casts[src.recipe.spell] = (casts[src.recipe.spell] or 0) + n
+				walk(src.parts, n)
+			end
+		end
+	end
+	if not e.recipe.gather then
+		casts[e.recipe.spell] = 1
+		walk(e.parts, 1)
+	end
+	return casts
+end
+
 --- A recipe's cost, revenue and profit per craft.
 function Engine:Evaluate(r, inventory)
 	inventory = inventory or {}

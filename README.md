@@ -11,7 +11,7 @@ Game data (items, recipes, vendor prices) comes from the WoW Forever client tabl
 
 The addon now does the main work in game, no import needed: type `/flip` or click the coin on the minimap.
 
-- **Crafts**: your recipes (or all in your professions) with cost, what they sell for, profit, sold per day and how many you can make from your bags and bank. Click one for its plan: every part, whether to buy it (AH or vendor) or craft it, and why; click a part to flip it.
+- **Crafts**: your recipes (or all in your professions) with cost, what they sell for, profit, the time one craft takes (with the parts that Best mix / Buy all / Craft all crafts), sold per day and how many you can make from your bags and bank. Click one for its plan: every part, whether to buy it (AH or vendor) or craft it, and why; click a part to flip it.
 - **Deals**: listings below what a vendor pays, and listings well under the usual price. **Check listings** searches the AH for each deal shown (top 40, about a second each) and counts every unit at the good price (green counts); after a Scan AH with Deals open it runs by itself.
 - **Leveling**: every recipe that gives a point at your skill, with the crafts for the next point and how many to make to reach the target with that recipe alone (and where it turns grey first), plus the cheapest path to a target, with learning costs.
 - **Sales**: income per day and per item from your AH mail.

@@ -280,6 +280,12 @@ if not os.getenv("SV") then
 	for _, f in ipairs(fontStrings) do if type(f.text) == "string" and f.text:find("crafts, about") then title = f.text end end
 	assert(title and title:find("6 crafts, about 28 s · profit", 1, true), "queue title: " .. tostring(title))
 	log("queue title: %s", (title:gsub("\n", " / ")))
+	-- craft time next to profit: the tube (5.5 s) and, with the best mix, its bronze smelt (3.5 s)
+	local tube = App.state.d.bySpell[3938]
+	local function eq(a, b, what) assert(a == b, ("%s: %s, not %s"):format(what, tostring(a), tostring(b))) end
+	eq(App.PlanTimeText(App.Engine("known", "best"):Evaluate(tube)), "9s", "best mix: tube and smelt")
+	eq(App.PlanTimeText(App.Engine("known", "buy"):Evaluate(tube)), "6s", "buy all parts: the tube only")
+	log("craft time for the selected method: ok")
 	GetSpellInfo = nil
 	local names = {}
 	for _, c in ipairs(q.data) do names[#names + 1] = c.recipe.name .. " x" .. c.count end

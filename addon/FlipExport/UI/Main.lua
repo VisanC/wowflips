@@ -430,6 +430,26 @@ function App.CraftSeconds(spell)
 	return v
 end
 
+--- Seconds one craft takes with the parts its plan crafts (the selected Best mix / Buy all /
+--- Craft all, and parts you flipped), and whether a cast time wasn't known yet. nil: gathered,
+--- or no cast time known at all.
+function App.PlanSeconds(e)
+	if not e or e.recipe.gather then return nil end
+	local total, known, unsure = 0, false, false
+	for spell, n in pairs(Engine.Casts(e)) do
+		local each = App.CraftSeconds(spell)
+		if each then total, known = total + each * n, true else unsure = true end
+	end
+	if not known then return nil end
+	return total, unsure
+end
+
+--- "12s", "1m 05s" ("+" when a cast time isn't known yet), "-" when nothing is known.
+function App.PlanTimeText(e)
+	local s, unsure = App.PlanSeconds(e)
+	return s and (W.Clock(s) .. (unsure and "+" or "")) or "-"
+end
+
 local craftButton
 local function inCombat() return InCombatLockdown and InCombatLockdown() end
 
@@ -612,6 +632,8 @@ do
 			{ label = "Cost", width = 80, align = "RIGHT", text = function(r) return r.e.complete and W.Money(r.e.cost, true) or (C.bad .. "missing price|r") end, sort = function(r) return r.e.complete and r.e.cost or nil end },
 			{ label = "Sells for", width = 80, align = "RIGHT", text = function(r) return W.Money(r.e.revenue, true) .. (r.e.channel == "vendor" and (C.muted .. " v|r") or "") end, sort = function(r) return r.e.revenue end, tip = "Per craft: the AH price after the 5% cut, or what a vendor pays (v) when that is more" },
 			{ label = "Profit", width = 85, align = "RIGHT", text = function(r) return r.e.complete and W.Money(r.e.profit, true) or "-" end, sort = function(r) return r.e.complete and r.e.profit or nil end },
+			{ label = "Time", width = 50, align = "RIGHT", text = function(r) return App.PlanTimeText(r.e) end, sort = function(r) return (App.PlanSeconds(r.e)) end,
+				tip = "One craft, with the parts the Best mix / Buy all / Craft all setting crafts (bars, tubes...): cast times plus a moment between casts. + when a cast time isn't known yet" },
 			{ label = "%", width = 50, align = "RIGHT", text = function(r) return r.e.complete and r.e.cost > 0 and W.Pct(r.e.margin) or "-" end, sort = function(r) return r.e.complete and r.e.cost > 0 and r.e.margin or nil end },
 			{ label = "Sold/day", width = 60, align = "RIGHT", text = function(r) return r.sales and r.sales.soldPerDay and W.Num(r.sales.soldPerDay, 1) or "-" end, sort = function(r) return r.sales and r.sales.soldPerDay end, tip = "TSM: how many sell per day per auction house in the region" },
 			{ label = "On AH", width = 50, align = "RIGHT", text = function(r) return r.e.ahUnit and tostring(r.e.ahQty) or "-" end, sort = function(r) return r.e.ahQty end },
@@ -873,8 +895,9 @@ do
 			if not r.gather then for _, b in ipairs(queueButtons) do b:Show() end end
 			local engine = App.Engine(ui.craftMode, ui.strategy, App.overrides)
 			local e = engine:Evaluate(r, App.state.inventory)
-			planTitle:SetText(("%s\ncost %s · sells %s · profit %s"):format(
-				itemText(App.state.d, r.out, r.gather and nil or r.name), W.Money(e.cost, true), W.Money(e.revenue, true), e.complete and W.Money(e.profit, true) or "-"))
+			planTitle:SetText(("%s\ncost %s · sells %s · profit %s%s"):format(
+				itemText(App.state.d, r.out, r.gather and nil or r.name), W.Money(e.cost, true), W.Money(e.revenue, true), e.complete and W.Money(e.profit, true) or "-",
+				r.gather and "" or (" · craft time " .. App.PlanTimeText(e))))
 			plan:SetData(planRows(engine, e.parts, 0, 1, {}), r.gather and "Gathered: nothing to buy." or "No parts.")
 		elseif view == "queue" then
 			queueList:Show()
@@ -1584,8 +1607,8 @@ do
 				learn = C.muted .. ("  · not known: learn at %d%s"):format(Data.LearnLevel(r) or 0, lc and lc.text and (", " .. lc.text) or "") .. "|r"
 			end
 			local each = r.qty > 1 and (" (" .. W.Money(e.cost / r.qty, true) .. " each)") or ""
-			sub:SetText(("%s · mats %s%s · sells %s · profit %s%s"):format(profName(s.d, r.skill), W.Money(e.cost, true), each, W.Money(e.revenue, true),
-				e.complete and W.Money(e.profit, true) or "-", learn))
+			sub:SetText(("%s · mats %s%s · sells %s · profit %s · craft time %s%s"):format(profName(s.d, r.skill), W.Money(e.cost, true), each, W.Money(e.revenue, true),
+				e.complete and W.Money(e.profit, true) or "-", App.PlanTimeText(e), learn))
 			craftList:SetData(App.tabs.crafts.PlanRows(engine, e.parts, 0, 1, {}), "No parts.")
 		else
 			usedList:Show()
