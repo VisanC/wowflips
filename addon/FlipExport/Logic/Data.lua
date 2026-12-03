@@ -147,10 +147,24 @@ function Data.ApplyLearnData(d, char, rm)
 	end
 end
 
+--- Your saved professions without the ones your skill list says you don't have (someone's
+--- profession link from chat, saved by versions before 0.9.3).
+function Data.OwnProfs(char)
+	local profs = (char and char.profs) or {}
+	local skills = (char and char.skills) or {}
+	if #skills == 0 then return profs end
+	local have, out = {}, {}
+	for _, s in ipairs(skills) do have[s[1]] = true end
+	for name, p in pairs(profs) do
+		if have[name] then out[name] = p end
+	end
+	return out
+end
+
 --- Your professions: name -> { skill = skill line id, rank, max }. From the profession windows and the skill list.
 function Data.Professions(d, char)
 	local out = {}
-	for name, p in pairs((char and char.profs) or {}) do
+	for name, p in pairs(Data.OwnProfs(char)) do
 		local id = d.skillByName[name]
 		if id then out[name] = { skill = id, rank = p.r or 0, max = p.m or 0, known = p.s } end
 	end
@@ -168,7 +182,7 @@ end
 --- Spell ids you know, as a set.
 function Data.KnownSpells(char)
 	local set = {}
-	for _, p in pairs((char and char.profs) or {}) do
+	for _, p in pairs(Data.OwnProfs(char)) do
 		for _, s in ipairs(p.s or {}) do set[s] = true end
 	end
 	return set

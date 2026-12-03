@@ -143,8 +143,17 @@ log("TSM kept out of sight, download time noted: ok")
 TradeSkillMasterDB, TSM_APPHELPER_LOAD_DATA = nil, nil
 local eventFrame
 for _, f in ipairs(frames) do local ev = rawget(f, "events") if ev and ev.ADDON_LOADED then eventFrame = f end end
+if not os.getenv("SV") then
+	-- saved while the game gave no realm name (Forever has rulesets, not realms): the same character
+	FlipExportDB.chars = { ["Tudor-"] = { profs = { Engineering = { n = "Engineering", r = 140, m = 225, t = 5, s = { 3961 } } }, ledger = { crafts = { ["3938|0"] = 2 } } } }
+end
 eventFrame.scripts.OnEvent(eventFrame, "ADDON_LOADED", "FlipExport")
 local DB = ns.GetDB()
+if not os.getenv("SV") then
+	assert(DB.chars["Tudor-"] == nil, "one bucket per character")
+	assert(ns.CharData().profs.Engineering.s[1] == 3961 and ns.CharData().ledger.crafts["3938|0"] == 2, "its recipes and ledger kept")
+	log("data saved without a realm name joins the character: ok")
+end
 if not os.getenv("SV") then
 	-- a small made-up character: knows Bronze Tube and smelting, a scan, a few mails
 	local c = ns.CharData()
@@ -328,6 +337,49 @@ if not os.getenv("SV") then
 	assert(not cb.shown, "hidden with the window")
 	SlashCmdList.FLIPEXPORT("") runTimers()
 	log("craft button: opens the profession, then crafts a whole step: ok")
+
+	-- profession windows: someone else's is not saved; your own, filtered, only adds;
+	-- recipes learned with the window shut are added
+	local c = ns.CharData()
+	local engBefore = { unpack(c.profs.Engineering.s) }
+	local function knows(spell)
+		for _, s in ipairs(c.profs.Engineering.s) do if s == spell then return true end end
+		return false
+	end
+	local function openWindow(name, rank, ids)
+		C_TradeSkillUI.GetBaseProfessionInfo = function() return { professionName = name, skillLevel = rank, maxSkillLevel = 225 } end
+		C_TradeSkillUI.GetAllRecipeIDs = function() return ids end
+		eventFrame.scripts.OnEvent(eventFrame, "TRADE_SKILL_SHOW")
+		runTimers()
+		eventFrame.scripts.OnEvent(eventFrame, "TRADE_SKILL_CLOSE")
+		runTimers()
+	end
+	local skillLines = { { "Professions", true }, { "Engineering", false, 150, 0, 225 }, { "Mining", false, 175, 0, 225 } }
+	GetNumSkillLines = function() return #skillLines end
+	GetSkillLineInfo = function(i) local l = skillLines[i] return l[1], l[2], true, l[3], 0, l[4], l[5] end
+	openWindow("Enchanting", 300, { 7421, 7418 })
+	assert(not c.profs.Enchanting, "an enchanter's link from chat is not saved as yours")
+	C_TradeSkillUI.IsTradeSkillLinked = function() return true end
+	openWindow("Engineering", 150, { 3938, 3971 })
+	assert(not knows(3971), "a linked Engineering window is someone else's")
+	C_TradeSkillUI.IsTradeSkillLinked = nil
+	openWindow("Engineering", 290, { 3938, 3971 })
+	assert(not knows(3971), "an engineer far above your skill is someone else")
+	openWindow("Engineering", 151, { 3938 })
+	assert(knows(3938) and knows(3953) and knows(3958), "a filtered window loses nothing")
+	assert(c.profs.Engineering.r == 151, "a skill-up the skill list hasn't caught yet still counts")
+	ERR_LEARN_RECIPE_S = "You have learned how to create a new item: %s."
+	eventFrame.scripts.OnEvent(eventFrame, "CHAT_MSG_SYSTEM", "You have learned how to create a new item: Gold Power Core.")
+	assert(knows(12584), "learned at the trainer with the window shut")
+	eventFrame.scripts.OnEvent(eventFrame, "CHAT_MSG_SYSTEM", "You have learned a new spell: Gold Power Core.")
+	eventFrame.scripts.OnEvent(eventFrame, "NEW_RECIPE_LEARNED", 3961)
+	assert(knows(3961), "a new recipe from its event")
+	local n = 0
+	for _, s in ipairs(c.profs.Engineering.s) do if s == 12584 then n = n + 1 end end
+	assert(n == 1, "each recipe once")
+	c.profs.Engineering.s, c.profs.Engineering.r = engBefore, 150
+	GetNumSkillLines, GetSkillLineInfo, ERR_LEARN_RECIPE_S = function() return 0 end, nil, nil
+	log("profession windows: links not saved, filters lose nothing, new recipes added: ok")
 
 	-- the AH scan: browse pages until the AH has sent all, then the deals' listings, one search each
 	local page1 = { { itemKey = { itemID = 2840 }, minPrice = 12, totalQuantity = 50 }, { itemKey = { itemID = 3576 }, minPrice = 20, totalQuantity = 40 } }

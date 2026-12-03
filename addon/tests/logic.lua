@@ -37,6 +37,22 @@ test("game data lookups", function()
 	assert(#d.gathers > 0, "gathered items")
 end)
 
+test("professions you don't have (a link from chat, saved by older versions) are left out", function()
+	local char = {
+		profs = {
+			Engineering = { n = "Engineering", r = 150, m = 225, s = { 3938 } },
+			Mining = { n = "Mining", r = 300, m = 300, s = { 2659 } },
+		},
+		skills = { { "Engineering", 150, 225 } },
+	}
+	local profs = Data.Professions(d, char)
+	assert(profs.Engineering and not profs.Mining, "only your own")
+	local known = Data.KnownSpells(char)
+	assert(known[3938] and not known[2659], "their recipes are not yours")
+	char.skills = nil
+	assert(Data.KnownSpells(char)[2659], "no skill list yet: everything saved counts")
+end)
+
 test("AH price: the cheapest 3 units", function()
 	eq(Prices.AhPrice(100, { { 100, 1 }, { 100000, 5 } }, 3), math.floor((100 + 200000) / 3 + 0.5))
 	eq(Prices.AhPrice(500, { { 500, 200 }, { 900, 1 } }, 3), 500)

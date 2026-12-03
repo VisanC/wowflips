@@ -24,10 +24,84 @@ local function say(msg, ...)
 	print("|cff4fc3f7FlipExport|r: " .. (select("#", ...) > 0 and msg:format(...) or msg))
 end
 
+-- WoW Forever has rulesets, not realms: GetRealmName() is empty there (it gave a name before),
+-- so the key is "Name-" now and "Name-Realm" for data saved earlier. Those are merged on load.
+local function currentKey() return (UnitName("player") or "?") .. "-" .. (GetRealmName() or "") end
+
 local function charData()
-	charKey = charKey or ((UnitName("player") or "?") .. "-" .. (GetRealmName() or "?"))
+	charKey = charKey or currentKey()
 	DB.chars[charKey] = DB.chars[charKey] or { profs = {} }
 	return DB.chars[charKey]
+end
+
+--- Spell ids of both lists, each once (a recipe once learned stays learned).
+local function unionSpells(a, b)
+	local seen, out = {}, {}
+	for _, list in ipairs({ a or {}, b or {} }) do
+		for _, s in ipairs(list) do
+			if not seen[s] then seen[s] = true out[#out + 1] = s end
+		end
+	end
+	return out
+end
+
+local function newer(a, b)
+	if type(a) ~= "table" then return b end
+	if type(b) ~= "table" then return a end
+	return (b.t or 0) > (a.t or 0) and b or a
+end
+
+--- Moves `from` (the same character under another key) into `into`: the newer of each part,
+--- recipes and the ledger from both.
+local function mergeChar(into, from)
+	into.profs = into.profs or {}
+	for name, p in pairs(from.profs or {}) do
+		local q = into.profs[name]
+		if q then
+			local keep = newer(q, p)
+			keep.s = unionSpells(q.s, p.s)
+			into.profs[name] = keep
+		else
+			into.profs[name] = p
+		end
+	end
+	for _, part in ipairs({ "bags", "bank", "info" }) do into[part] = newer(into[part], from[part]) end
+	for prof, tr in pairs(from.trainers or {}) do
+		into.trainers = into.trainers or {}
+		into.trainers[prof] = newer(into.trainers[prof], tr)
+	end
+	if type(from.ledger) == "table" then
+		into.ledger = into.ledger or {}
+		for _, k in ipairs({ "mail", "auctions", "crafts" }) do
+			if type(from.ledger[k]) == "table" then
+				local dst = into.ledger[k] or {}
+				into.ledger[k] = dst
+				for id, e in pairs(from.ledger[k]) do
+					if type(e) == "number" and type(dst[id]) == "number" then dst[id] = dst[id] + e
+					elseif dst[id] == nil then dst[id] = e end
+				end
+			end
+		end
+	end
+	into.skills = into.skills or from.skills
+	into.queue = into.queue or from.queue
+end
+
+--- One bucket per character: "Name-" and "Name-Realm" are the same character.
+local function mergeSameCharacter()
+	local name = UnitName("player")
+	if not name then return end
+	local realm = GetRealmName() or ""
+	local merged = 0
+	for key, c in pairs(DB.chars) do
+		local n, r = key:match("^(.-)%-(.*)$")
+		if key ~= charKey and n == name and (r == "" or realm == "") and type(c) == "table" then
+			mergeChar(charData(), c)
+			DB.chars[key] = nil
+			merged = merged + 1
+		end
+	end
+	return merged
 end
 
 ---------------------------------------------------------------------------
@@ -111,11 +185,115 @@ end
 
 -- The open profession window and its recipes, for "Craft next" (open the right one first).
 local tradeOpen, openRecipes = false, {}
+local readSkills -- the skill list (below)
 
+--- The open profession window is someone else's: a profession link from chat, a guild member's.
+local function othersProfession()
+	local api = C_TradeSkillUI or {}
+	local checks = {
+		api.IsTradeSkillLinked or false, api.IsTradeSkillGuild or false, api.IsTradeSkillGuildMember or false,
+		api.IsNPCCrafting or false, IsTradeSkillLinked or false, IsTradeSkillGuild or false,
+	}
+	for _, fn in ipairs(checks) do
+		if fn then
+			local ok, yes = pcall(fn)
+			if ok and yes then return true end
+		end
+	end
+	return false
+end
+
+--- Your own rank and bonus in a profession from the skill list; nil when you don't have it,
+--- false when the skill list can't be read (then the window counts as yours).
+local function ownSkill(name)
+	local ok, skills = pcall(readSkills)
+	if not ok or type(skills) ~= "table" or #skills == 0 then return false end
+	for _, s in ipairs(skills) do
+		if s[1] == name then return s[2] or 0, s[4] or 0 end
+	end
+	return nil
+end
+
+--- Your saved professions, without ones your skill list says you don't have.
+local function ownProfs(c)
+	if ns.Data and ns.Data.OwnProfs then return ns.Data.OwnProfs(c) end
+	return c.profs or {}
+end
+
+local notSaved = {}
 local function storeProfession(name, rank, max, spells)
 	if not name or name == "" or name == "UNKNOWN" or #spells == 0 then return end
-	charData().profs[name] = { n = name, r = rank or 0, m = max or 0, t = now(), s = spells }
+	local function skip(why)
+		if not notSaved[name] then say("%s %d/%d not saved: %s.", name, rank or 0, max or 0, why) end
+		notSaved[name] = true
+	end
+	if othersProfession() then return skip("someone else's recipes (a link?)") end
+	local own, bonus = ownSkill(name)
+	if own == nil then return skip("not one of your professions (a link from chat?)") end
+	-- (a skill-up can show in the window a moment before the skill list: a few points of slack)
+	if own and rank and math.abs(rank - own) > 5 and math.abs(rank - own - bonus) > 5 then
+		return skip(("your skill is %d, so these are someone else's recipes"):format(own))
+	end
+	notSaved[name] = nil
+	-- what the window lists depends on its filters and closed headers: add to what's known
+	local c = charData()
+	local old = c.profs[name]
+	c.profs[name] = { n = name, r = rank or 0, m = max or 0, t = now(), s = unionSpells(old and old.s, spells) }
 	if ns.App then ns.App.DataChanged() end
+end
+
+-- Recipes learned while the window is shut (trainer, schematic) are added right away.
+local learnIndex
+local function learnLookup()
+	if learnIndex then return learnIndex end
+	learnIndex = { prof = {}, byName = {} }
+	local raw = ns.GameData or {}
+	for _, t in ipairs(raw.recipes or {}) do
+		local prof = raw.skills and raw.skills[t[3]]
+		if prof then
+			learnIndex.prof[t[1]] = prof
+			local list = learnIndex.byName[t[2]] or {}
+			list[#list + 1] = t[1]
+			learnIndex.byName[t[2]] = list
+		end
+	end
+	return learnIndex
+end
+
+local function addLearned(spell)
+	local prof = learnLookup().prof[spell]
+	local p = prof and charData().profs[prof]
+	if not p then return false end
+	for _, s in ipairs(p.s or {}) do
+		if s == spell then return false end
+	end
+	p.s = p.s or {}
+	p.s[#p.s + 1] = spell
+	if ns.App then ns.App.DataChanged() end
+	return true
+end
+
+-- "Auction expired: %s" -> "^Auction expired: (.+)$"
+local function subjectPattern(fmt)
+	if type(fmt) ~= "string" or fmt == "" then return nil end
+	local p = fmt:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1")
+	p = p:gsub("%%s", "(.+)")
+	return "^" .. p .. "$"
+end
+
+local function learnedFromMessage(msg)
+	if type(msg) ~= "string" then return end
+	local id = tonumber(msg:match("|H[a-z]*:(%d+)"))
+	for _, fmt in ipairs({ ERR_LEARN_RECIPE_S or false, ERR_LEARN_SPELL_S or false, ERR_LEARN_ABILITY_S or false }) do
+		local pattern = subjectPattern(fmt) -- "You have learned how to create a new item: %s."
+		local name = pattern and msg:match(pattern)
+		if name then
+			if id and addLearned(id) then return end
+			name = name:match("%[(.-)%]") or name
+			for _, spell in ipairs(learnLookup().byName[name] or {}) do addLearned(spell) end
+			return
+		end
+	end
 end
 
 local function captureTradeSkill()
@@ -327,14 +505,6 @@ local function idFromName(name)
 	if not getInstant or not name then return 0 end
 	local ok, id = pcall(getInstant, name)
 	return ok and tonumber(id) or 0
-end
-
--- "Auction expired: %s" -> "^Auction expired: (.+)$"
-local function subjectPattern(fmt)
-	if type(fmt) ~= "string" or fmt == "" then return nil end
-	local p = fmt:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1")
-	p = p:gsub("%%s", "(.+)")
-	return "^" .. p .. "$"
 end
 
 local mailKinds
@@ -611,7 +781,7 @@ end
 -- have no recipe window, so their level is read from the skill list)
 ---------------------------------------------------------------------------
 
-local function readSkills()
+function readSkills()
 	local out = {}
 	if GetNumSkillLines and GetSkillLineInfo then
 		-- collapsed headers hide their lines: expand them first
@@ -628,8 +798,8 @@ local function readSkills()
 			if not expanded then break end
 		end
 		for i = 1, GetNumSkillLines() do
-			local name, isHeader, _, rank, _, _, max = GetSkillLineInfo(i)
-			if name and not isHeader and max and max > 1 then out[#out + 1] = { name, rank or 0, max } end
+			local name, isHeader, _, rank, _, mod, max = GetSkillLineInfo(i)
+			if name and not isHeader and max and max > 1 then out[#out + 1] = { name, rank or 0, max, mod or 0 } end
 		end
 	elseif GetProfessions and GetProfessionInfo then
 		local list = { GetProfessions() }
@@ -669,12 +839,13 @@ local function buildPayload()
 		if ok then payload[key] = v else failed[#failed + 1] = ("%s (%s)"):format(label, v) end
 	end
 	part("bags", "bags", readBags)
+	part("skills", "skill levels", readSkills)
+	if payload.skills and #payload.skills > 0 then c.skills = payload.skills end
 	part("profs", "professions", function()
 		local profs = {}
-		for _, p in pairs(c.profs) do profs[#profs + 1] = p end
+		for _, p in pairs(ownProfs(c)) do profs[#profs + 1] = p end
 		return profs
 	end)
-	part("skills", "skill levels", readSkills)
 	part("vend", "vendor prices", function()
 		local vend = {}
 		for id, v in pairs(DB.vendor) do vend[#vend + 1] = { id, v.p, v.t } end
@@ -704,7 +875,9 @@ local function status()
 	say("AH scan: %s%s", age(DB.ah and DB.ah.t), DB.ah and (" (%d items)"):format(#DB.ah.i) or "")
 	say("bank: %s", age(c.bank and c.bank.t))
 	local n = 0
-	for name, p in pairs(c.profs) do
+	local ok, skills = pcall(readSkills)
+	if ok and #skills > 0 then c.skills = skills end
+	for name, p in pairs(ownProfs(c)) do
 		n = n + 1
 		say("profession %s %d/%d: %d recipes, %s", name, p.r, p.m, #p.s, age(p.t))
 	end
@@ -840,11 +1013,13 @@ function handlers.ADDON_LOADED(name)
 	DB = FlipExportDB
 	DB.chars = DB.chars or {}
 	DB.vendor = DB.vendor or {}
-	charKey = (UnitName("player") or "?") .. "-" .. (GetRealmName() or "?")
+	charKey = currentKey()
+	local merged = mergeSameCharacter()
 	local cutoff = now() - 8 * 86400
 	for k, t in pairs(DB.atrSeen or {}) do if t < cutoff then DB.atrSeen[k] = nil end end
 	local oldListings = now() - 3 * 86400
 	for id, e in pairs(DB.detail or {}) do if type(e) ~= "table" or (e.t or 0) < oldListings then DB.detail[id] = nil end end
+	if merged and merged > 0 then say("joined your character's data saved under the old realm name.") end
 	if ns.App then
 		local ok, err = pcall(ns.App.Init, DB)
 		if not ok then say("|cffff4040window failed to start:|r %s", tostring(err)) end
@@ -900,6 +1075,9 @@ local function professionChanged() if ns.App and ns.App.CraftButtonChanged then 
 local function captureThen(fn) return function() fn() professionChanged() end end
 function handlers.TRADE_SKILL_SHOW() tradeOpen = true wipe(openRecipes) C_Timer.After(0.5, captureThen(captureTradeSkill)) end
 function handlers.TRADE_SKILL_LIST_UPDATE() captureTradeSkill() professionChanged() end
+function handlers.TRADE_SKILL_UPDATE() if tradeOpen then captureTradeSkill() professionChanged() end end
+function handlers.NEW_RECIPE_LEARNED(recipeID) addLearned(recipeID) end
+function handlers.CHAT_MSG_SYSTEM(msg) learnedFromMessage(msg) end
 function handlers.TRADE_SKILL_DATA_SOURCE_CHANGED() C_Timer.After(0.5, captureThen(captureTradeSkill)) end
 function handlers.TRADE_SKILL_CLOSE() tradeOpen = false wipe(openRecipes) professionChanged() end
 function handlers.CRAFT_SHOW() tradeOpen = true wipe(openRecipes) C_Timer.After(0.5, captureThen(captureCraft)) end

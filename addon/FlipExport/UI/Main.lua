@@ -43,7 +43,7 @@ function App.Compute()
 	local d = App.data
 	local char = ns.CharData()
 	local ok, skills = pcall(ns.ReadSkills)
-	char.skills = ok and skills or char.skills
+	if ok and skills and #skills > 0 then char.skills = skills end -- (empty for a moment at login)
 	Data.ApplyLearnData(d, char, ns.RecipeMasterData)
 	Prices.ResetCache()
 	if ns.WatchAuctionator then ns.WatchAuctionator() end

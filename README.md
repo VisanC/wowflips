@@ -117,7 +117,7 @@ lua5.1 addon/tests/run.lua 60000 12000 > export.txt   # mocked WoW API, 60k fake
 The addon was tested against a mocked WoW API, not the real Forever client. If something is off, `/flip status` will usually show it:
 
 - **AH scan:** `/flip scan` pages `C_AuctionHouse.SendBrowseQuery` (browse results: cheapest price and quantity per item); `/flip fullscan` uses `C_AuctionHouse.ReplicateItems`. Check that ores and bars (stackable items) show up in the scan, not only gear.
-- **Professions:** after opening a profession window, `/flip status` should list it with a recipe count.
+- **Professions:** after opening a profession window, `/flip status` should list it with a recipe count. Someone else's profession window (a link from chat) is not saved; the chat says so. A window showing only some recipes (Have Materials, closed headers) adds to what's known and never removes any.
 - **Bank:** after opening the bank, `/flip status` should show "bank: 0 min ago".
 - **Export window:** the string is roughly 100–300 KB, so Ctrl+A / Ctrl+C can take a second.
 
