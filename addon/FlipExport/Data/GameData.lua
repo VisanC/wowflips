@@ -2,7 +2,7 @@
 local _, ns = ...
 local D = { items = {}, recipes = {}, skills = {}, vendorReagents = {}, gather = {} }
 ns.GameData = D
-D.build = "1.60.1.71309"
+D.build = "1.60.1.71346"
 local I, R = D.items, D.recipes
 D.skills[40] = "Poisons"
 D.skills[129] = "First Aid"
@@ -3591,12 +3591,12 @@ I[269901] = { "Schematic: Centaur Banner Deployment Device", 2, 600, 3000, 1, 1 
 I[269902] = { "Hoof-Shaped Foot Pedal", 1, 100, 500, 1, 20 }
 I[269903] = { "Schematic: Hoof-Shaped Foot Pedal", 2, 600, 3000, 1, 1 }
 I[272941] = { "Thick Logs", 1, 50000, 200000, 1, 20 }
-I[273125] = { "Lich's Index Finger", 2, 25000, 100000, 1, 20 }
-I[273127] = { "Golem Heart", 2, 25000, 100000, 1, 20 }
-I[273128] = { "Maker's Spark", 2, 25000, 100000, 1, 20 }
-I[273129] = { "Essence of Anarchy", 2, 25000, 100000, 1, 20 }
-I[273130] = { "Undeath Engine", 2, 25000, 100000, 1, 20 }
-I[273131] = { "Bottled Screams", 2, 25000, 100000, 1, 20 }
+I[273125] = { "Lich's Index Finger", 2, 5000, 20000, 1, 20 }
+I[273127] = { "Golem Heart", 2, 5000, 20000, 1, 20 }
+I[273128] = { "Maker's Spark", 2, 5000, 20000, 1, 20 }
+I[273129] = { "Essence of Anarchy", 2, 5000, 20000, 1, 20 }
+I[273130] = { "Undeath Engine", 2, 5000, 20000, 1, 20 }
+I[273131] = { "Bottled Screams", 2, 5000, 20000, 1, 20 }
 I[273295] = { "Seasonal Fish Steaks", 1, 7, 140, 5, 20 }
 I[273952] = { "Pattern: Grovekeeper Trousers", 4, 0, 0, 1, 1 }
 I[273953] = { "Pattern: Grovekeeper Grips", 4, 0, 0, 1, 1 }
