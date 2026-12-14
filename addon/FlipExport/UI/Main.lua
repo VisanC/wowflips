@@ -1,6 +1,6 @@
 -- FlipExport / UI/Main.lua
 -- The Forever Flips window: Crafts, Deals, Leveling and Sales, worked out in game from the
--- addon's own scans, Auctionator, TSM (when installed) and Recipe Master's learn levels.
+-- addon's own scans, Auctionator, BootyBayBroker (when installed) and Recipe Master's learn levels.
 -- Open with /flip or the minimap button.
 
 local _, ns = ...
@@ -12,7 +12,7 @@ local App = { tabs = {}, overrides = {}, statusHooks = {} }
 ns.App = App
 
 local DEFAULTS = {
-	tab = "crafts", priceDepth = 3, useTsm = true, cut = 0.05,
+	tab = "crafts", priceDepth = 3, cut = 0.05,
 	crafts = { prof = "mine", scope = "known", craftMode = "known", strategy = "best", profitable = true, hideGathered = false },
 	deals = { mode = "vendor", maxPct = 0.7, minProfit = 10000 },
 	items = { scope = "all", view = "craft", recent = {} },
@@ -32,6 +32,20 @@ local function merge(dst, src)
 	return dst
 end
 
+local SRC_NAMES = { bbb = "BootyBayBroker", auctionator = "Auctionator", listings = "searched" }
+local function srcName(src) return SRC_NAMES[src] or "scan" end
+
+--- "7.5 sold a day (3-12)", from BootyBayBroker's sales; "(unsure)" when it is.
+local function soldText(sl)
+	local n = sl.soldPerDay
+	local text = W.Num(n, n < 10 and 1 or 0) .. " sold a day"
+	if sl.soldLow and sl.soldHigh and sl.soldHigh > sl.soldLow then
+		text = text .. (" (%s-%s)"):format(W.Num(sl.soldLow, sl.soldLow < 10 and 1 or 0), W.Num(sl.soldHigh, sl.soldHigh < 10 and 1 or 0))
+	end
+	if sl.soldTier == 1 then text = text .. C.muted .. " unsure|r" end
+	return text
+end
+
 ---------------------------------------------------------------------------
 -- State: everything the views need, recomputed on Refresh
 ---------------------------------------------------------------------------
@@ -48,15 +62,14 @@ function App.Compute()
 	Prices.ResetCache()
 	if ns.WatchAuctionator then ns.WatchAuctionator() end
 	local atr = ns.AuctionatorDB()
-	local tsmTime = ns.TsmDataTime and ns.TsmDataTime("AUCTIONDB_NON_COMMODITY_DATA")
-	local market = Prices.Build(d, { scan = DB.ah, detail = DB.detail, atr = atr, atrSeen = DB.atrSeen, depth = ui.priceDepth, learnedVendor = DB.vendor, useTsm = ui.useTsm, tsmTime = tsmTime })
+	local market = Prices.Build(d, { scan = DB.ah, detail = DB.detail, atr = atr, atrSeen = DB.atrSeen, depth = ui.priceDepth, learnedVendor = DB.vendor })
 	local profs = Data.Professions(d, char)
 	local profSkills = {}
 	for _, p in pairs(profs) do profSkills[p.skill] = true end
 	local known = Data.KnownSpells(char)
 	App.state = {
 		d = d, char = char, profs = profs, profSkills = profSkills, known = known, market = market, atr = atr,
-		tsmTime = tsmTime, faction = UnitFactionGroup and UnitFactionGroup("player") or nil,
+		faction = UnitFactionGroup and UnitFactionGroup("player") or nil,
 		specs = Leveling.KnownSpecs(d, known),
 	}
 	App.RefreshBags()
@@ -201,7 +214,7 @@ function App.UpdateStatus()
 		parts[#parts + 1] = C.muted .. "no AH scan yet|r"
 	end
 	if s and s.atr then parts[#parts + 1] = ("Auctionator: %d newer"):format(s.market.atrCount or 0) end
-	parts[#parts + 1] = Prices.TsmAvailable() and (App.ui.useTsm and ("TSM " .. (s and s.tsmTime and W.Ago(s.tsmTime) or "on")) or "TSM: off") or (C.muted .. "TSM: not installed|r")
+	parts[#parts + 1] = Prices.BbbAvailable() and (ns.BBB.Ready() and "BootyBayBroker" or (C.muted .. "BootyBayBroker: loading|r")) or (C.muted .. "BootyBayBroker: not installed|r")
 	parts[#parts + 1] = ns.RecipeMasterData and ("learn levels: Recipe Master " .. (ns.RecipeMasterData.version or "")) or (C.muted .. "learn levels: estimates|r")
 	frame.status:SetText(table.concat(parts, "  ·  "))
 	frame.scanButton:SetText(busy == "summary" and "Stop scan" or "Scan AH")
@@ -313,8 +326,8 @@ local function createGraph()
 end
 
 --- Shows an item's price history: each day's lowest and highest cheapest price and the most
---- seen for sale (Auctionator's database, plus today's scan), with TSM's market value, the
---- region's average sale and the vendor price as reference lines.
+--- seen for sale (Auctionator's database, plus today's scan), with BootyBayBroker's market value
+--- and the vendor price as reference lines.
 function App.ShowGraph(id)
 	if not id or id <= 0 then return end
 	if not App.state then App.Compute() end
@@ -331,7 +344,7 @@ function App.ShowGraph(id)
 end
 
 --- What an item's graph and summary show: hist, refs (reference lines), lines (summary text),
---- plus row (AH now), sales (TSM), vendor (what a vendor pays).
+--- plus row (AH now), sales (BootyBayBroker), vendor (what a vendor pays).
 function App.GraphData(id)
 	local s = App.state
 	local row = s.market:Ah(id)
@@ -340,8 +353,7 @@ function App.GraphData(id)
 	local vendor = Data.ItemSell(s.d, id)
 	local C2 = W.CHART
 	local refs = {}
-	if sales and sales.market then refs[#refs + 1] = { sales.market, C2.ref1, "TSM market" } end
-	if sales and sales.avgSale then refs[#refs + 1] = { sales.avgSale, C2.ref2, "Region sale avg" } end
+	if sales and sales.market then refs[#refs + 1] = { sales.market, C2.ref1, "BBB market" } end
 	if vendor and vendor > 0 then refs[#refs + 1] = { vendor, C2.neutral, "Vendor pays" } end
 	local lines = {}
 	if #hist > 0 then
@@ -353,10 +365,10 @@ function App.GraphData(id)
 	end
 	if row then
 		lines[#lines + 1] = ("Now %s, %s listed (%s, %s)"):format(W.Money(row.min, true), row.qty and row.qty > 0 and tostring(row.qty) or "?",
-			row.src == "tsm" and "TSM" or row.src == "auctionator" and "Auctionator" or row.src == "listings" and "searched" or "scan", W.Ago(row.t))
+			srcName(row.src), W.Ago(row.t))
 	end
 	if sales and sales.soldPerDay then
-		lines[#lines + 1] = ("Region: %s sold a day, %s of listings sell"):format(W.Num(sales.soldPerDay, sales.soldPerDay < 10 and 1 or 0), sales.saleRate and (math.floor(sales.saleRate * 100 + 0.5) .. "%") or "?")
+		lines[#lines + 1] = "Your AH: " .. soldText(sales)
 	end
 	return { hist = hist, refs = refs, lines = lines, row = row, sales = sales, vendor = vendor }
 end
@@ -635,7 +647,7 @@ do
 			{ label = "Time", width = 50, align = "RIGHT", text = function(r) return App.PlanTimeText(r.e) end, sort = function(r) return (App.PlanSeconds(r.e)) end,
 				tip = "One craft, with the parts the Best mix / Buy all / Craft all setting crafts (bars, tubes...): cast times plus a moment between casts. + when a cast time isn't known yet" },
 			{ label = "%", width = 50, align = "RIGHT", text = function(r) return r.e.complete and r.e.cost > 0 and W.Pct(r.e.margin) or "-" end, sort = function(r) return r.e.complete and r.e.cost > 0 and r.e.margin or nil end },
-			{ label = "Sold/day", width = 60, align = "RIGHT", text = function(r) return r.sales and r.sales.soldPerDay and W.Num(r.sales.soldPerDay, 1) or "-" end, sort = function(r) return r.sales and r.sales.soldPerDay end, tip = "TSM: how many sell per day per auction house in the region" },
+			{ label = "Sold/day", width = 60, align = "RIGHT", text = function(r) return r.sales and r.sales.soldPerDay and W.Num(r.sales.soldPerDay, 1) or "-" end, sort = function(r) return r.sales and r.sales.soldPerDay end, tip = "BootyBayBroker: how many sell per day at your auction house" },
 			{ label = "On AH", width = 50, align = "RIGHT", text = function(r) return r.e.ahUnit and tostring(r.e.ahQty) or "-" end, sort = function(r) return r.e.ahQty end },
 			{ label = "Can make", width = 55, align = "RIGHT", text = function(r) return r.e.recipe.gather and "-" or tostring(r.e.craftableNow) end, sort = function(r) return r.e.craftableNow end, tip = "From what is in your bags and bank (direct reagents)" },
 		}, {
@@ -1035,7 +1047,7 @@ do
 		if note.SetWordWrap then note:SetWordWrap(false) end
 		controls = { mode, pct, minp }
 
-		local function srcTag(src) return src == "auctionator" and (C.muted .. " A|r") or src == "tsm" and (C.muted .. " T|r") or "" end
+		local function srcTag(src) return src == "auctionator" and (C.muted .. " A|r") or src == "bbb" and (C.muted .. " B|r") or "" end
 		local UNITS_TIP = "How many are at the good price. Green: every listing counted (Check listings). +: maybe more; only the cheapest listings are known"
 		local function units(r)
 			if r.checked then return C.good .. r.units .. (r.more and "+" or "") .. "|r" end
@@ -1043,7 +1055,7 @@ do
 		end
 		flips = W.List(p, {
 			{ label = "Item", width = 260, icon = function(r) return W.ItemIcon(r.item) end, text = function(r) return itemText(App.state.d, r.item) end, sort = function(r) return Data.ItemName(App.state.d, r.item) end },
-			{ label = "Cheapest", width = 90, align = "RIGHT", text = function(r) return W.Money(r.price) .. srcTag(r.src) end, sort = function(r) return r.price end, tip = "A = from Auctionator, T = from TSM; else your own scan" },
+			{ label = "Cheapest", width = 90, align = "RIGHT", text = function(r) return W.Money(r.price) .. srcTag(r.src) end, sort = function(r) return r.price end, tip = "A = from Auctionator, B = from BootyBayBroker; else your own scan" },
 			{ label = "Vendor pays", width = 90, align = "RIGHT", text = function(r) return W.Money(r.vendor) end, sort = function(r) return r.vendor end },
 			{ label = "Units", width = 60, align = "RIGHT", text = units, sort = function(r) return r.units end, tip = UNITS_TIP },
 			{ label = "Profit", width = 100, align = "RIGHT", text = function(r) return W.Money(r.profit) end, sort = function(r) return r.profit end, tip = "Buying the cheap units and selling them to a vendor" },
@@ -1054,7 +1066,7 @@ do
 		market = W.List(p, {
 			{ label = "Item", width = 230, icon = function(r) return W.ItemIcon(r.item) end, text = function(r) return itemText(App.state.d, r.item) end, sort = function(r) return Data.ItemName(App.state.d, r.item) end },
 			{ label = "Cheapest", width = 85, align = "RIGHT", text = function(r) return W.Money(r.price) .. srcTag(r.src) end, sort = function(r) return r.price end },
-			{ label = "Usual", width = 85, align = "RIGHT", text = function(r) return W.Money(r.reference) .. (r.refSrc == "auctionator" and (C.muted .. " A|r") or "") end, sort = function(r) return r.reference end, tip = "TSM's region average sale price (or market value); A = median of Auctionator's daily lows over two weeks" },
+			{ label = "Usual", width = 85, align = "RIGHT", text = function(r) return W.Money(r.reference) .. (r.refSrc == "auctionator" and (C.muted .. " A|r") or "") end, sort = function(r) return r.reference end, tip = "BootyBayBroker's market value at your auction house; A = median of Auctionator's daily lows over two weeks" },
 			{ label = "%", width = 45, align = "RIGHT", text = function(r) return ("%d%%"):format(math.floor(r.pct * 100 + 0.5)) end, sort = function(r) return r.pct end },
 			{ label = "Units", width = 50, align = "RIGHT", text = units, sort = function(r) return r.units end, tip = UNITS_TIP },
 			{ label = "Profit", width = 90, align = "RIGHT", text = function(r) return W.Money(r.profit) end, sort = function(r) return r.profit end, tip = "Reselling them at the usual price, after the AH cut" },
@@ -1106,7 +1118,7 @@ do
 			local rows = Deals.UnderMarket(s.d, s.market, { maxPct = ui.maxPct, minProfit = ui.minProfit, minSold = 1, cut = App.ui.cut, atr = s.atr })
 			T.rows = rows
 			market:SetData(rows, "No listing that far under its usual price.")
-			note:SetText(Prices.TsmAvailable() and "Usual price: TSM's region sales; only items selling 1+ a day." or "Usual price: Auctionator's two-week median (install TSM for sales data).")
+			note:SetText(Prices.BbbAvailable() and "Usual price: BootyBayBroker's market value; only items selling 1+ a day." or "Usual price: Auctionator's two-week median (install BootyBayBroker for sales data).")
 		end
 		for _, r in ipairs(T.rows) do if r.checked then checked = checked + 1 end end
 		if #T.rows > 0 and checked < #T.rows then
@@ -1292,7 +1304,7 @@ do
 			if name then index[#index + 1] = { id = id, name = name, lower = name:lower() } seen[id] = true end
 		end
 		local cached = C_Item and C_Item.IsItemDataCachedByID
-		for id in pairs(s.market.ah) do
+		for _, id in ipairs(s.market:Ids()) do
 			if not seen[id] and cached and C_Item.IsItemDataCachedByID(id) then
 				local name = C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)
 				if name then index[#index + 1] = { id = id, name = name, lower = name:lower() } end
@@ -1397,7 +1409,7 @@ do
 				sort = function(r) local m = T.Mats(r.item) return m and m.unit end,
 				tip = "Making one from its materials (the cheapest recipe, parts bought or crafted as in the Crafts tab). Green: cheaper than buying it. Grey *: only with a recipe you don't know" },
 			{ label = "Sold/day", width = 50, align = "RIGHT", text = function(r) local sl = Prices.Sales(r.item) return sl and sl.soldPerDay and W.Num(sl.soldPerDay, sl.soldPerDay < 10 and 1 or 0) or "-" end,
-				sort = function(r) local sl = Prices.Sales(r.item) return sl and sl.soldPerDay end, tip = "Sold per day in the region (TSM)" },
+				sort = function(r) local sl = Prices.Sales(r.item) return sl and sl.soldPerDay end, tip = "Sold per day at your auction house (BootyBayBroker)" },
 		}, {
 			onClick = function(r, button)
 				if button == "RightButton" then App.SearchItem(r.item) else T.SelectItem(r.item) end
@@ -1536,7 +1548,7 @@ do
 		local row = g.row
 		if row then
 			l1[#l1 + 1] = ("AH %s, %s listed (%s, %s)"):format(W.Money(row.price, true), row.qty and row.qty > 0 and tostring(row.qty) or "?",
-				row.src == "tsm" and "TSM" or row.src == "auctionator" and "Auctionator" or row.src == "listings" and "searched" or "scan", W.Ago(row.t))
+				srcName(row.src), W.Ago(row.t))
 		else
 			l1[#l1 + 1] = C.muted .. "not seen on the AH|r"
 		end
@@ -1547,10 +1559,9 @@ do
 				cheaper and (C.good .. " cheaper to make|r") or "", m.recipe.name, m.other and ", a recipe you can't use" or "")
 		end
 		local sl = g.sales
-		if sl and sl.market then l2[#l2 + 1] = "TSM market " .. W.Money(sl.market, true) end
-		if sl and sl.avgSale then l2[#l2 + 1] = "region sale avg " .. W.Money(sl.avgSale, true) end
+		if sl and sl.market then l2[#l2 + 1] = "BBB market " .. W.Money(sl.market, true) end
 		if sl and sl.soldPerDay then
-			l2[#l2 + 1] = ("%s sold a day%s"):format(W.Num(sl.soldPerDay, sl.soldPerDay < 10 and 1 or 0), sl.saleRate and (", " .. math.floor(sl.saleRate * 100 + 0.5) .. "% sell") or "")
+			l2[#l2 + 1] = soldText(sl)
 		end
 		local med = Prices.AtrMedian(s.atr, id, 14, 3)
 		if med then l2[#l2 + 1] = "Auctionator 2 wk " .. W.Money(med, true) end

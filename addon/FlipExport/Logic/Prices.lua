@@ -5,8 +5,9 @@
 --      levels, so price = average of the cheapest few units and one bait listing can't set it;
 --   2. Auctionator's price database (its scans and every search you make), when it saw the
 --      item on a later day than the scan;
---   3. TradeSkillMaster, through its addon API, for items neither has (when TSM is installed).
--- TSM also gives market value, 60-day price and region sales (sold per day, sale rate).
+--   3. BootyBayBroker (Logic/BBB.lua): its desktop app's prices for your auction house and its
+--      own scans, item by item, whenever it saw the item later than the scans above did.
+-- BootyBayBroker also gives market value and sales at your auction house (sold per day).
 
 local _, ns = ...
 local Prices = {}
@@ -28,40 +29,22 @@ function Prices.AhPrice(min, levels, depth)
 end
 
 ---------------------------------------------------------------------------
--- TradeSkillMaster (optional): TSM_API.GetCustomPriceValue(source, "i:<id>")
+-- BootyBayBroker (optional): ns.BBB, Logic/BBB.lua
 ---------------------------------------------------------------------------
 
-local tsmCache = {}
+function Prices.BbbAvailable() return ns.BBB ~= nil and ns.BBB.Available() end
 
-function Prices.TsmAvailable()
-	return type(TSM_API) == "table" and type(TSM_API.GetCustomPriceValue) == "function"
-end
+function Prices.ResetCache() if ns.BBB then ns.BBB.ResetCache() end end
 
---- A TSM price or value source for an item (DBMarket, DBRegionSoldPerDay…), or nil.
-function Prices.TSM(source, id)
-	if not Prices.TsmAvailable() then return nil end
-	local key = source .. ":" .. id
-	local v = tsmCache[key]
-	if v == nil then
-		local ok, r = pcall(TSM_API.GetCustomPriceValue, source, "i:" .. id)
-		v = (ok and type(r) == "number") and r or false
-		tsmCache[key] = v
-	end
-	return v or nil
-end
-
-function Prices.ResetCache() wipe(tsmCache) end
-
---- Region sales from TSM: sold per day, sale rate (0-1), average sale price, market value, 60-day price.
+--- Sales at your auction house, from BootyBayBroker: sold per day (soldLow-soldHigh, soldTier =
+--- how sure, 1-3), market value, auctions listed, trend7d (price now / a week ago); or nil.
 function Prices.Sales(id)
-	if not Prices.TsmAvailable() then return nil end
-	local sold = Prices.TSM("DBRegionSoldPerDay", id)
-	local rate = Prices.TSM("DBRegionSaleRate", id)
-	local avg = Prices.TSM("DBRegionSaleAvg", id)
-	local market = Prices.TSM("DBMarket", id) or Prices.TSM("DBRegionMarketAvg", id)
-	local hist = Prices.TSM("DBHistorical", id) or Prices.TSM("DBRegionHistorical", id)
-	if not (sold or rate or avg or market) then return nil end
-	return { soldPerDay = sold, saleRate = rate, avgSale = avg, market = market, historical = hist }
+	local q = ns.BBB and ns.BBB.Quote(id)
+	if not q or not (q.soldPerDay or q.market) then return nil end
+	return {
+		soldPerDay = q.soldPerDay, soldLow = q.soldLow, soldHigh = q.soldHigh, soldTier = q.soldTier,
+		market = q.market, auctions = q.auctions, trend7d = q.trend7d,
+	}
 end
 
 ---------------------------------------------------------------------------
@@ -131,7 +114,7 @@ function Prices.History(atr, id, row)
 		end
 	end
 	-- today's scan
-	if row and row.min and row.min > 0 and row.t and row.src ~= "tsm" then
+	if row and row.min and row.min > 0 and row.t and row.src ~= "bbb" then
 		local d = math.floor((row.t - base) / 86400)
 		local p = byDay[d]
 		if p then
@@ -152,41 +135,57 @@ end
 local Market = {}
 Market.__index = Market
 
---- AH row for an item: { min, qty, levels, price, src = "scan"|"listings"|"auctionator"|"tsm", t,
+--- AH row for an item: { min, qty, levels, price, src = "scan"|"listings"|"auctionator"|"bbb", t,
 --- partial = only the cheapest price is known (levels = { { min, 1 } }), complete = every listing seen }, or nil.
---- TSM's price wins when the TSM app downloaded it after the scan or Auctionator saw the item
---- (or when neither has it).
+--- BootyBayBroker's row wins when it saw the item later than the scan, Auctionator or a listing
+--- check did (or when none of them has it); when it saw none listed after them, the item is gone.
+--- Its qty is the auctions listed, not units.
 function Market:Ah(id)
 	local row = self.ah[id]
 	local gone = self.gone[id]
-	if gone and not row and (not self.tsmTime or self.tsmTime <= gone) then return nil end
-	if self.useTsm and (not row or (self.tsmTime and self.tsmTime > (row.t or 0))) then
-		local cached = self.tsmRows[id]
+	if self.useBbb then
+		local cached = self.bbbRows[id]
 		if cached == nil then
-			local recent = Prices.TSM("DBRecent", id)
-			local min = Prices.TSM("DBMinBuyout", id)
-			local price = (recent and recent > 0) and recent or min
-			if price and price > 0 then
-				local qty = row and row.qty or 0
-				-- with "lowest listing" (depth 1) the price is TSM's lowest buyout
-				if self.depth <= 1 and min and min > 0 then price = min end
-				cached = { min = min or price, qty = qty, levels = { { min or price, 1 } }, price = price, src = "tsm", t = self.tsmTime, partial = true }
-			else
-				cached = false
+			cached = false
+			local q = ns.BBB.Quote(id)
+			if q and (q.notListed or q.auctions == 0) then
+				cached = { gone = true, t = q.t or 0 }
+			elseif q and q.buyout then
+				-- a bait listing far under the usual level: BootyBayBroker's level is the price, unless
+				-- the setting is "lowest listing" (depth 1)
+				local price = (self.depth > 1 and q.level) or q.buyout
+				cached = { min = q.buyout, qty = q.auctions or 0, levels = { { q.buyout, 1 } }, price = price, src = "bbb", t = q.t or 0, partial = true }
 			end
-			self.tsmRows[id] = cached
+			self.bbbRows[id] = cached
 		end
-		if cached then return cached end
+		if cached and cached.gone then
+			if row and cached.t > (row.t or 0) then return nil end
+		elseif cached and (not row or cached.t > (row.t or 0)) and (not gone or cached.t > gone) then
+			return cached
+		end
 	end
+	if gone and not row then return nil end
 	return row
 end
 
+--- Every item that may have an AH row: the scans', Auctionator's and BootyBayBroker's.
+--- Read each with Ah(id), which has the newest.
+function Market:Ids()
+	local ids, seen = {}, {}
+	for id in pairs(self.ah) do ids[#ids + 1] = id seen[id] = true end
+	for id in pairs(self.gone) do if not seen[id] then ids[#ids + 1] = id seen[id] = true end end
+	if self.useBbb then
+		for _, id in ipairs(ns.BBB.ItemIds()) do if not seen[id] then ids[#ids + 1] = id seen[id] = true end end
+	end
+	return ids
+end
+
 --- @param d     game data (Data.Build)
---- @param opts  { scan = DB.ah, detail = DB.detail (listing checks), atr = Auctionator's price table, atrSeen = { [key] = time Auctionator recorded it }, depth = 3, learnedVendor = DB.vendor, useTsm = true, tsmTime = when the TSM app downloaded realm prices }
+--- @param opts  { scan = DB.ah, detail = DB.detail (listing checks), atr = Auctionator's price table, atrSeen = { [key] = time Auctionator recorded it }, depth = 3, learnedVendor = DB.vendor, useBbb = true }
 function Prices.Build(d, opts)
 	opts = opts or {}
 	local depth = opts.depth or 3
-	local m = setmetatable({ ah = {}, gone = {}, vendor = {}, tsmRows = {}, useTsm = opts.useTsm ~= false and Prices.TsmAvailable(), tsmTime = opts.tsmTime, scanTime = 0, depth = depth }, Market)
+	local m = setmetatable({ ah = {}, gone = {}, vendor = {}, bbbRows = {}, useBbb = opts.useBbb ~= false and Prices.BbbAvailable(), scanTime = 0, depth = depth }, Market)
 	local scan = opts.scan
 	if type(scan) == "table" and type(scan.i) == "table" then
 		m.scanTime = scan.t or 0

@@ -1,7 +1,8 @@
 ## Interface: 16001
 ## Title: Forever Flips (FlipExport)
-## Notes: Crafts, deals, leveling and sales from your AH scans, Auctionator and TSM, in game (/flip). Also exports for the Forever Flips website.
-## Version: 0.9.4
+## Notes: Crafts, deals, leveling and sales from your AH scans, Auctionator and BootyBayBroker, in game (/flip). Also exports for the Forever Flips website.
+## Version: 0.10.0
+## OptionalDeps: BootyBayBroker, Auctionator
 ## SavedVariables: FlipExportDB
 
 Libs\LibStub\LibStub.lua
@@ -9,7 +10,7 @@ Libs\LibDeflate\LibDeflate.lua
 Core.lua
 Data\GameData.lua
 Data\RecipeMaster.lua
-Logic\QuietTSM.lua
+Logic\BBB.lua
 Logic\Data.lua
 Logic\Prices.lua
 Logic\Engine.lua

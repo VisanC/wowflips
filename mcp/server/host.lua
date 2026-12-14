@@ -104,107 +104,59 @@ local function auctionatorRealm(realmName)
 end
 
 ---------------------------------------------------------------------------
--- TSM: the TSM app's AuctionDB data (TradeSkillMaster_AppHelper/AppData.lua), read the way TSM
--- reads it, for TSM_API.GetCustomPriceValue.
+-- BootyBayBroker: the prices its desktop app delivers (BootyBayBroker_AppData/AppData.lua), one
+-- PRICES chunk per auction house ("EU/<realm>-Alliance"), handed to the addon's logic (Logic/BBB.lua)
+-- as the quotes BootyBayBroker would give in game.
 ---------------------------------------------------------------------------
 
-local tsm = { loads = {}, fields = {}, times = {} }
-local REGION_TAGS = { AUCTIONDB_REGION_STAT = true, AUCTIONDB_REGION_HISTORICAL = true, AUCTIONDB_REGION_SALE = true }
+local bbb = { chunks = {} }
 
-local function tsmLoad(tag, where, data)
-	if type(data) ~= "string" then return end
-	local metaEnd, dataStart = data:find(",data={", 1, true)
-	if not metaEnd then return end
-	local metaFn = load(data:sub(1, metaEnd - 1) .. "}")
-	local meta = metaFn and metaFn()
-	if type(meta) ~= "table" or type(meta.fields) ~= "table" then return end
-	local items = {}
-	for itemString, other in data:sub(dataStart + 1, -3):gmatch('{"?([^,"]+)"?,([^}]+)}') do
-		if tonumber(itemString) then itemString = "i:" .. itemString end
-		items[itemString] = other
-	end
-	tsm.loads[#tsm.loads + 1] = { tag = tag, where = where, time = meta.downloadTime, fields = meta.fields, items = items }
-end
-
-function LoadTsmAppData(src)
-	local fn, err = load(src, "=AppData.lua")
+--- Runs AppData.lua against a stand-in BootyBayBroker that keeps each auction house's PRICES chunk.
+function LoadBbbAppData(src)
+	local keep = { LoadData = function(_, kind, key, chunk)
+		if kind == "PRICES" and type(key) == "string" and type(chunk) == "string" then bbb.chunks[key] = chunk end
+	end }
+	local env = { LibStub = function(name) if name == "AceAddon-3.0" then return { GetAddon = function() return keep end } end end }
+	local fn, err = load(src, "=AppData.lua", "t", env)
 	if not fn then error(err) end
-	fn(nil, { LoadData = tsmLoad })
+	fn()
 end
 
---- Picks the realm data (your faction's when there are several) and indexes the fields.
-local function tsmIndex(faction)
-	local realms = {}
-	for _, l in ipairs(tsm.loads) do
-		if not REGION_TAGS[l.tag] and l.tag:find("NON_COMMODITY", 1, true) then realms[l.where] = true end
+--- Picks your faction's auction house (the newest delivery when there are several) and indexes it.
+local function bbbIndex(faction)
+	local key, best, bestMine, bestT
+	for k, chunk in pairs(bbb.chunks) do
+		local t = tonumber(chunk:sub(1, 200):match("downloadTime=(%d+)")) or 0
+		local mine = faction ~= nil and k:sub(-#faction - 1) == "-" .. faction
+		if not key or (mine and not bestMine) or (mine == bestMine and t > bestT) then key, best, bestMine, bestT = k, chunk, mine, t end
 	end
-	local realm
-	for where in pairs(realms) do
-		if not realm or (faction and where:find(faction, 1, true)) then realm = where end
+	bbb.key, bbb.p, bbb.rows, bbb.col = key, nil, nil, nil
+	if not best then return end
+	local fn = load(best, "=" .. key, "t", {})
+	local ok, p = pcall(fn or error)
+	if not ok or type(p) ~= "table" or type(p.fields) ~= "table" or type(p.data) ~= "table" then return end
+	local col = {}
+	for i, f in ipairs(p.fields) do col[f] = i end
+	local rows = {}
+	for _, r in ipairs(p.data) do
+		local id = r[col.itemId or 1]
+		if type(id) == "number" then rows[id] = r end
 	end
-	for _, l in ipairs(tsm.loads) do
-		local isRegion = REGION_TAGS[l.tag]
-		local isCommodity = l.tag:find("^AUCTIONDB_COMMODITY") ~= nil
-		if isRegion or isCommodity or l.where == realm then
-			tsm.times[l.tag] = l.time
-			for i = 2, #l.fields do
-				local f = l.fields[i]
-				tsm.fields[f] = tsm.fields[f] or {}
-				table.insert(tsm.fields[f], { items = l.items, index = i - 1 })
-			end
-		end
-	end
-	tsm.realm = realm
+	bbb.p, bbb.rows, bbb.col = p, rows, col
 end
 
-local function tsmUnpack(raw)
-	local out = {}
-	for val in (raw .. ","):gmatch("([^,]*),") do
-		local v
-		if #val > 6 then
-			v = tonumber(val:sub(-6), 32) + tonumber(val:sub(1, -7), 32) * 2 ^ 30
-		else
-			v = tonumber(val, 32) or 0
-		end
-		out[#out + 1] = v
-	end
-	return out
-end
-
-local function tsmValue(field, itemString)
-	for _, src in ipairs(tsm.fields[field] or {}) do
-		local raw = src.items[itemString]
-		if raw then
-			if type(raw) == "string" then
-				raw = tsmUnpack(raw)
-				src.items[itemString] = raw
-			end
-			local v = raw[src.index] or 0
-			if v > 0 then return v end
-		end
-	end
-	return nil
-end
-
-local TSM_SOURCES = {
-	DBMarket = { "marketValue" }, DBMinBuyout = { "minBuyout" }, DBRecent = { "marketValueRecent" },
-	DBHistorical = { "historical" }, DBNumAuctions = { "numAuctions" },
-	DBRegionMarketAvg = { "regionMarketValue" }, DBRegionHistorical = { "regionHistorical" }, DBRegionSaleAvg = { "regionSale" },
-	DBRegionSaleRate = { "regionSalePercent", 1000 }, DBRegionSoldPerDay = { "regionSoldPerDay", 1000 },
-}
-
-local function installTsmApi()
-	if #tsm.loads == 0 then return end
-	TSM_API = {
-		GetCustomPriceValue = function(source, itemString)
-			local s = TSM_SOURCES[source]
-			if not s then return nil end
-			local v = tsmValue(s[1], itemString)
-			if not v then return nil end
-			if s[2] then return v / s[2] end
-			return math.floor(v + 0.5)
-		end,
-	}
+--- One item's delivered row, in the shape of BootyBayBroker's ItemPriceQuote, through BBB.FromQuote.
+local function bbbQuote(id)
+	local r = bbb.rows[id]
+	if not r then return nil end
+	local function cell(name) local i = bbb.col[name] local v = i and r[i] return type(v) == "number" and v or nil end
+	local seen = type(bbb.p.itemObservedAt) == "table" and bbb.p.itemObservedAt[id] or bbb.p.observedAt
+	return ns.BBB.FromQuote({
+		ownBuyout = cell("minBuyout"), market = cell("marketValue"), auctions = cell("numAuctions"), ownAsOf = seen,
+		notListed = (math.tointeger(cell("valueFlags") or 0) or 0) & 32 ~= 0, -- not in the newest scan
+		soldPerDay = cell("soldPerDay"), soldPerDayLow = cell("soldPerDayLow"), soldPerDayHigh = cell("soldPerDayHigh"),
+		soldPerDayTier = cell("soldPerDayTier"), trend7d = cell("trend7d"),
+	})
 end
 
 ---------------------------------------------------------------------------
@@ -246,14 +198,19 @@ function BuildState(optsJson)
 	Data.ApplyLearnData(d, char, ns.RecipeMasterData)
 	local realmName = charKey:match("%-(.+)$")
 	local faction = char.info and char.info.f
-	tsmIndex(faction)
-	installTsmApi()
+	bbbIndex(faction)
+	if ns.BBB then
+		ns.BBB.SetSource(bbb.rows and bbbQuote or nil, bbb.rows and function()
+			local ids = {}
+			for id in pairs(bbb.rows) do ids[#ids + 1] = id end
+			return ids
+		end or nil)
+	end
 	Prices.ResetCache()
 	local atr, atrRealm = auctionatorRealm(realmName)
-	local tsmTime = tsm.times.AUCTIONDB_NON_COMMODITY_DATA
 	local market = Prices.Build(d, {
 		scan = DB.ah, detail = DB.detail, atr = atr, atrSeen = DB.atrSeen, depth = ui.priceDepth or 3,
-		learnedVendor = DB.vendor, useTsm = ui.useTsm ~= false, tsmTime = tsmTime,
+		learnedVendor = DB.vendor,
 	})
 	local profs = Data.Professions(d, char)
 	local profSkills = {}
@@ -270,7 +227,7 @@ function BuildState(optsJson)
 	end
 	S = {
 		DB = DB, ui = ui, d = d, char = char, charKey = charKey, profs = profs, profSkills = profSkills, known = known,
-		market = market, atr = atr, atrRealm = atrRealm, tsmTime = tsmTime, bags = bags, inventory = inv,
+		market = market, atr = atr, atrRealm = atrRealm, bags = bags, inventory = inv,
 		faction = faction, specs = Leveling.KnownSpecs(d, known), itemByName = itemByName, cut = ui.cut or 0.05,
 	}
 	return "ok"
@@ -358,8 +315,8 @@ function T.status()
 	for _, t in pairs(DB.atrSeen or {}) do if t > atrNewest then atrNewest = t end end
 	local queued = 0
 	for _, n in pairs(c.queue or {}) do queued = queued + n end
-	local tsmTimes = {}
-	for tag, t in pairs(tsm.times) do tsmTimes[tag] = t end
+	local items = 0
+	for _ in pairs(bbb.rows or {}) do items = items + 1 end
 	return {
 		now = os.time(), character = S.charKey, characters = chars, level = c.info and c.info.l, money_g = c.info and gold(c.info.g),
 		faction = S.faction, professions = profs, known_recipes = (function() local n = 0 for _ in pairs(S.known) do n = n + 1 end return n end)(),
@@ -367,7 +324,7 @@ function T.status()
 		ah_scan = DB.ah and { at = DB.ah.t, kind = DB.ah.kind or "full", items = #(DB.ah.i or {}) } or nil,
 		listing_checks = (function() local n = 0 for _ in pairs(DB.detail or {}) do n = n + 1 end return n end)(),
 		auctionator = S.atr and { realm = S.atrRealm, items = atrCount, newest_price_at = atrNewest > 0 and atrNewest or nil, newer_than_scan = S.market.atrCount } or nil,
-		tsm = next(tsmTimes) and { realm = tsm.realm, downloaded = tsmTimes } or nil,
+		bootybaybroker = bbb.p and { house = bbb.key, prices_seen_at = bbb.p.observedAt, downloaded_at = bbb.p.downloadTime, items = items } or nil,
 		recipe_master = ns.RecipeMasterData and ns.RecipeMasterData.version or nil,
 		queued_crafts = queued,
 		price_depth = S.ui.priceDepth or 3, ah_cut_pct = pct(S.cut),
@@ -383,8 +340,7 @@ local function craftRow(e, r)
 		cost_g = e.complete and gold(e.cost) or nil, sells_g = gold(e.revenue), sell_to = e.channel,
 		profit_g = e.complete and gold(e.profit) or nil, margin_pct = e.complete and pct(e.margin) or nil,
 		price_each_g = gold(e.ahUnit), on_ah = e.ahQty, price_source = e.ahSrc,
-		region_sold_per_day = sales and round(sales.soldPerDay, 2) or nil, region_sale_rate_pct = sales and sales.saleRate and pct(sales.saleRate) or nil,
-		region_avg_sale_g = sales and gold(sales.avgSale) or nil,
+		sold_per_day = sales and round(sales.soldPerDay, 2) or nil, market_g = sales and gold(sales.market) or nil,
 		can_make_now = e.craftableNow, learn = learnInfo(r), missing_prices = (not e.complete) or nil,
 	}
 end
@@ -408,7 +364,7 @@ function T.best_crafts(o)
 			local e = eng:Evaluate(r, S.inventory)
 			if e.complete and (o.include_unprofitable or e.profit > 0) then
 				local row = craftRow(e, r)
-				local sold = row.region_sold_per_day or 0
+				local sold = row.sold_per_day or 0
 				if sold >= (o.min_sold_per_day or 0) then rows[#rows + 1] = row end
 			end
 		end
@@ -416,8 +372,8 @@ function T.best_crafts(o)
 	local key = o.sort or "profit"
 	local function val(r)
 		if key == "margin" then return r.margin_pct or -math.huge end
-		if key == "sold_per_day" then return r.region_sold_per_day or 0 end
-		if key == "profit_x_sold" then return (r.profit_g or 0) * math.min(r.region_sold_per_day or 0, 20) end
+		if key == "sold_per_day" then return r.sold_per_day or 0 end
+		if key == "profit_x_sold" then return (r.profit_g or 0) * math.min(r.sold_per_day or 0, 20) end
 		return r.profit_g or -math.huge
 	end
 	table.sort(rows, function(a, b) return val(a) > val(b) end)
@@ -476,7 +432,7 @@ function T.craft_plan(o)
 		per_craft = { cost_g = gold(e.cost), sells_g = gold(e.revenue), profit_g = gold(e.profit), all_prices_known = e.complete },
 		count = count, makes_total = made,
 		total = { cost_g = gold(e.cost * count), revenue_g = gold(e.revenue * count), profit_g = gold(e.profit * count) },
-		days_to_sell_at_region_rate = sales and sales.soldPerDay and sales.soldPerDay > 0 and round(made / sales.soldPerDay, 1) or nil,
+		days_to_sell = sales and sales.soldPerDay and sales.soldPerDay > 0 and round(made / sales.soldPerDay, 1) or nil,
 		output_on_ah = ahInfo(r.out),
 		parts = partRows(eng, e.parts, 0, count, {}),
 		with_your_bags_and_bank = plan,
@@ -499,9 +455,11 @@ function T.item(o)
 	return {
 		id = id, name = itemName(id), ah = ahInfo(id),
 		auctionator_14_day_median_g = gold(Prices.AtrMedian(S.atr, id, 14, 3)),
-		tsm = sales and {
-			market_g = gold(sales.market), historical_g = gold(sales.historical), region_avg_sale_g = gold(sales.avgSale),
-			region_sold_per_day = round(sales.soldPerDay, 2), region_sale_rate_pct = sales.saleRate and pct(sales.saleRate) or nil,
+		bootybaybroker = sales and {
+			market_g = gold(sales.market), sold_per_day = round(sales.soldPerDay, 2),
+			sold_per_day_range = sales.soldLow and sales.soldHigh and { round(sales.soldLow, 2), round(sales.soldHigh, 2) } or nil,
+			sure = sales.soldTier and ({ "low", "medium", "high" })[sales.soldTier] or nil,
+			auctions = sales.auctions, change_7_days_pct = sales.trend7d and round((sales.trend7d - 1) * 100, 1) or nil,
 		} or nil,
 		vendor_buys_for_g = gold(Data.ItemSell(d, id)), vendor_sells_for_g = gold(S.market.vendor[id]),
 		you_have = { bags = S.bags[id] or 0, bags_and_bank = S.inventory[id] or 0 },
@@ -521,7 +479,7 @@ function T.deals(o)
 			out[#out + 1] = {
 				item = itemName(r.item), id = r.item, cheapest_g = gold(r.price), vendor_pays_g = gold(r.vendor), usual_g = gold(r.reference),
 				pct_of_usual = r.pct and pct(r.pct) or nil, units = r.units, maybe_more = r.more or nil, every_listing_counted = r.checked or nil,
-				profit_g = gold(r.profit), region_sold_per_day = r.soldPerDay and round(r.soldPerDay, 2) or nil, price_source = r.src,
+				profit_g = gold(r.profit), sold_per_day = r.soldPerDay and round(r.soldPerDay, 2) or nil, price_source = r.src,
 			}
 		end
 	end

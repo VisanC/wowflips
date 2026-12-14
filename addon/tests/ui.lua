@@ -121,26 +121,22 @@ assert(ns.App and ns.GameData, "addon did not load")
 
 if os.getenv("SV") then dofile(os.getenv("SV")) end
 
--- TSM: its options are set before it reads them, and the app data's download time is noted
-TradeSkillMasterDB = {
-	["g@ @auctionUIContext@showDefault"] = false, ["g@ @tooltipOptions@enabled"] = true,
-	["g@ @bankingUIContext@isOpen"] = true, ["g@ @coreOptions@minimapIcon"] = { hide = false, minimapPos = 220 },
+-- BootyBayBroker: at login Forever Flips asks to hear when its prices change
+local registered
+BootyBayBrokerAPI = {
+	GetItemPrice = function() return nil end, PricesReady = function() return true end,
+	RegisterForPriceUpdate = function(owner, fn) registered = { owner = owner, fn = fn } return true end,
 }
-local tsmLoaded
-TSM_APPHELPER_LOAD_DATA = function(tag, where, data) tsmLoaded = tag end
 FlipExportDB = FlipExportDB or {}
 for _, f in ipairs(frames) do
 	local ev = rawget(f, "events")
-	if ev and ev.ADDON_LOADED then f.scripts.OnEvent(f, "ADDON_LOADED", "TradeSkillMaster") end
+	local only = ev and ev.PLAYER_LOGIN and next(ev) == "PLAYER_LOGIN" and next(ev, "PLAYER_LOGIN") == nil
+	if only then f.scripts.OnEvent(f, "PLAYER_LOGIN") end
 end
-TSM_APPHELPER_LOAD_DATA("AUCTIONDB_NON_COMMODITY_DATA", "PvP-Alliance", "return {downloadTime=1794835141,fields={},data={}}")
-assert(tsmLoaded == "AUCTIONDB_NON_COMMODITY_DATA", "TSM still gets its data")
-assert(ns.TsmDataTime("AUCTIONDB_NON_COMMODITY_DATA") == 1794835141, "download time noted")
-assert(TradeSkillMasterDB["g@ @auctionUIContext@showDefault"] == true and TradeSkillMasterDB["g@ @tooltipOptions@enabled"] == false, "TSM windows and tooltips off")
-assert(TradeSkillMasterDB["g@ @bankingUIContext@isOpen"] == false and TradeSkillMasterDB["g@ @coreOptions@minimapIcon"].hide == true, "TSM banking and minimap icon off")
-assert(TradeSkillMasterDB["g@ @mailingUIContext@showDefault"] == nil, "keys TSM does not have are left alone")
-log("TSM kept out of sight, download time noted: ok")
-TradeSkillMasterDB, TSM_APPHELPER_LOAD_DATA = nil, nil
+assert(registered and registered.owner == "FlipExport" and type(registered.fn) == "function", "registered for price updates")
+registered.fn() -- window not open yet: nothing to repaint
+log("BootyBayBroker price updates: ok")
+BootyBayBrokerAPI = nil
 local eventFrame
 for _, f in ipairs(frames) do local ev = rawget(f, "events") if ev and ev.ADDON_LOADED then eventFrame = f end end
 if not os.getenv("SV") then
